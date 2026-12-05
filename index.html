@@ -14,7 +14,6 @@
     input { flex: 1; min-width: 140px; }
     button { background: #22c55e; color: #052e16; font-weight: 600; border: none; cursor: pointer; }
     button:hover { background: #16a34a; }
-    button.secondary { background: #2a2f3a; color: #f1f5f9; }
     button.danger { background: #ef4444; color: #fff; padding: 6px 10px; font-size: 12px; }
     .comp-list { display: flex; gap: 8px; flex-wrap: wrap; }
     .comp-btn { background: #222631; color: #f1f5f9; border: 1px solid #333a48; }
@@ -23,6 +22,7 @@
     .track:last-child { border-bottom: none; }
     .track-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
     audio { width: 100%; height: 36px; }
+    iframe { width: 100%; border: 0; border-radius: 10px; }
     .muted { color: #94a3b8; font-size: 13px; }
   </style>
 </head>
@@ -54,7 +54,7 @@
       </div>
       <div class="row">
         <input id="track-file" type="file" accept="audio/*" />
-        <input id="track-url" placeholder="Oppure URL audio esterno (opzionale)" />
+        <input id="track-url" placeholder="Oppure link YouTube, Spotify o MP3" />
         <button type="submit" id="save-track-btn">Aggiungi brano</button>
       </div>
     </form>
@@ -78,6 +78,41 @@
     const currentCompTitleEl = document.getElementById('current-comp-title')
     const tracksListEl = document.getElementById('tracks-list')
     const statusEl = document.getElementById('status')
+
+    function getYouTubeId(url) {
+      const match = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/)
+      return match ? match[1] : null
+    }
+
+    function getSpotifyEmbed(url) {
+      const match = url.match(/open\.spotify\.com\/(?:intl-[a-z]{2}\/)?(track|album|playlist)\/([A-Za-z0-9]+)/)
+      if (!match) return null
+      return { type: match[1], id: match[2] }
+    }
+
+    function detectService(url, hasFile) {
+      if (hasFile) return 'supabase'
+      if (getYouTubeId(url)) return 'youtube'
+      if (getSpotifyEmbed(url)) return 'spotify'
+      return 'direct'
+    }
+
+    function renderMediaPlayer(src) {
+      if (!src) return '<span class="muted">Nessuna sorgente audio</span>'
+
+      const ytId = getYouTubeId(src)
+      if (ytId) {
+        return `<iframe height="200" src="https://www.youtube.com/embed/${ytId}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>`
+      }
+
+      const spotify = getSpotifyEmbed(src)
+      if (spotify) {
+        const height = spotify.type === 'track' ? 152 : 352
+        return `<iframe height="${height}" src="https://open.spotify.com/embed/${spotify.type}/${spotify.id}?utm_source=generator" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe>`
+      }
+
+      return `<audio controls src="${src}"></audio>`
+    }
 
     async function loadCompilations() {
       const { data, error } = await supabase
@@ -142,7 +177,7 @@
             </div>
             <button class="danger" type="button">Elimina</button>
           </div>
-          ${audioSrc ? `<audio controls src="${audioSrc}"></audio>` : '<span class="muted">Nessuna sorgente audio</span>'}
+          ${renderMediaPlayer(audioSrc)}
         `
         div.querySelector('button').onclick = () => deleteTrack(track)
         tracksListEl.appendChild(div)
@@ -178,7 +213,7 @@
       const file = fileInput.files[0]
 
       if (!file && !externalUrl) {
-        return alert('Seleziona un file audio oppure inserisci un URL.')
+        return alert('Seleziona un file audio oppure inserisci un link.')
       }
 
       btn.disabled = true
@@ -188,6 +223,7 @@
       let publicUrl = ''
       let streamUrl = externalUrl
       let type = file ? 'upload' : 'stream'
+      let service = detectService(externalUrl, Boolean(file))
 
       if (file) {
         const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_')
@@ -216,6 +252,7 @@
         title,
         artist,
         type,
+        service,
         stream_url: streamUrl,
         storage_path: storagePath,
         public_url: publicUrl,
