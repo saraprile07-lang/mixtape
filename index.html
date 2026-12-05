@@ -46,6 +46,19 @@
     .comp-btn.active .comp-dot {
       background: #090d16;
     }
+    .nfc-box {
+      background: #12151b;
+      border: 1px solid #2a2f3a;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 14px;
+    }
+    .nfc-url-input {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      background: #0b0d11;
+    }
     .rename-box {
       background: #12151b;
       border: 1px solid #2a2f3a;
@@ -64,6 +77,7 @@
     iframe { width: 100%; border: 0; border-radius: 10px; }
     .muted { color: #94a3b8; font-size: 13px; }
     .warn { color: #fbbf24; font-size: 13px; margin-top: 6px; }
+    .ok-msg { color: #4ade80; font-size: 12px; }
     .badge { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #222631; color: #cbd5e1; margin-left: 6px; }
   </style>
 </head>
@@ -89,6 +103,23 @@
         <button id="edit-comp-btn" class="secondary" type="button">✏️ Modifica nome</button>
         <button id="delete-comp-btn" class="danger" type="button">Elimina compilation</button>
       </div>
+    </div>
+
+    <!-- Associazione 1-a-1 con Tag NFC -->
+    <div id="nfc-box" class="nfc-box">
+      <div class="track-top" style="margin-bottom: 8px;">
+        <div>
+          <strong>🏷️ Tag NFC dedicato (1 tag = 1 compilation)</strong>
+          <span id="nfc-copy-feedback" class="ok-msg" style="margin-left: 8px;"></span>
+        </div>
+        <span class="muted">Codice ID: <code id="nfc-comp-code"></code></span>
+      </div>
+      <div class="row" style="margin-bottom: 6px;">
+        <input id="nfc-comp-url" class="nfc-url-input" readonly />
+        <button id="copy-nfc-url-btn" class="secondary" type="button">Copia link NFC</button>
+        <button id="copy-nfc-code-btn" class="secondary" type="button">Copia codice</button>
+      </div>
+      <div class="muted">Scrivi questo link sul tag NFC con un'app come NFC Tools (Record URL): un tag per una sola compilation.</div>
     </div>
 
     <!-- Modulo modifica nome compilation -->
@@ -157,6 +188,7 @@
     let currentTracks = []
     let activeTrackIndex = -1
     let currentAudioEl = null
+    let initialNfcCompId = getRequestedCompIdFromUrl()
 
     const compListEl = document.getElementById('comp-list')
     const tracksSectionEl = document.getElementById('tracks-section')
@@ -176,6 +208,63 @@
     const renameCompEmojiInput = document.getElementById('rename-comp-emoji')
     const renameCompNameInput = document.getElementById('rename-comp-name')
     const cancelRenameBtn = document.getElementById('cancel-rename-btn')
+
+    const nfcCompCodeEl = document.getElementById('nfc-comp-code')
+    const nfcCompUrlInput = document.getElementById('nfc-comp-url')
+    const copyNfcUrlBtn = document.getElementById('copy-nfc-url-btn')
+    const copyNfcCodeBtn = document.getElementById('copy-nfc-code-btn')
+    const nfcCopyFeedbackEl = document.getElementById('nfc-copy-feedback')
+
+    function getRequestedCompIdFromUrl() {
+      const params = new URLSearchParams(window.location.search)
+      const queryComp = params.get('comp')
+      if (queryComp) return queryComp.trim()
+      if (window.location.hash && window.location.hash.startsWith('#comp=')) {
+        return decodeURIComponent(window.location.hash.slice(6)).trim()
+      }
+      return null
+    }
+
+    function buildNfcUrl(compId) {
+      const base = `${window.location.origin}${window.location.pathname}`
+      return `${base}?comp=${encodeURIComponent(compId)}`
+    }
+
+    function syncBrowserUrlWithComp(compId) {
+      if (!compId) return
+      const nextUrl = buildNfcUrl(compId)
+      window.history.replaceState({}, '', nextUrl)
+    }
+
+    function updateNfcPanel(comp) {
+      if (!comp) return
+      const code = String(comp.id)
+      const url = buildNfcUrl(code)
+      nfcCompCodeEl.textContent = code
+      nfcCompUrlInput.value = url
+      nfcCopyFeedbackEl.textContent = ''
+    }
+
+    async function copyText(text, label) {
+      if (!text) return
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch {
+        const temp = document.createElement('textarea')
+        temp.value = text
+        document.body.appendChild(temp)
+        temp.select()
+        document.execCommand('copy')
+        document.body.removeChild(temp)
+      }
+      nfcCopyFeedbackEl.textContent = `${label} copiato`
+      setTimeout(() => {
+        nfcCopyFeedbackEl.textContent = ''
+      }, 2200)
+    }
+
+    copyNfcUrlBtn.onclick = () => copyText(nfcCompUrlInput.value, 'Link NFC')
+    copyNfcCodeBtn.onclick = () => copyText(nfcCompCodeEl.textContent, 'Codice compilation')
 
     function getCompilationColor(comp, index = 0, allComps = []) {
       const seed = String(comp?.id ?? index)
@@ -197,6 +286,7 @@
     function applySelectedCompilationTheme(comp, color) {
       tracksSectionEl.style.borderColor = color
       currentCompTitleEl.innerHTML = `<span class="comp-dot" style="display:inline-block;width:12px;height:12px;background:${color};margin-right:8px;vertical-align:middle;"></span>${comp.emoji || '🎵'} ${comp.name}`
+      updateNfcPanel(comp)
     }
 
     function getYouTubeId(url) {
@@ -338,6 +428,16 @@
         return
       }
 
+      if (initialNfcCompId && data.length > 0) {
+        const matched = data.find((c) => String(c.id) === String(initialNfcCompId))
+        initialNfcCompId = null
+        if (matched) {
+          const idx = data.indexOf(matched)
+          await selectCompilation(matched, getCompilationColor(matched, idx, data), { updateUrl: true })
+          return
+        }
+      }
+
       compListEl.innerHTML = ''
       data.forEach((comp, index) => {
         const color = getCompilationColor(comp, index, data)
@@ -346,7 +446,7 @@
         btn.className = 'comp-btn' + (selectedComp?.id === comp.id ? ' active' : '')
         btn.style.setProperty('--comp-color', color)
         btn.innerHTML = `<span class="comp-dot"></span><span>${comp.emoji || '🎵'} ${comp.name}</span>`
-        btn.onclick = () => selectCompilation(comp, color)
+        btn.onclick = () => selectCompilation(comp, color, { updateUrl: true })
         compListEl.appendChild(btn)
 
         if (selectedComp?.id === comp.id) {
@@ -356,13 +456,13 @@
       })
 
       if (!selectedComp && data.length > 0) {
-        selectCompilation(data[0], getCompilationColor(data[0], 0, data))
+        await selectCompilation(data[0], getCompilationColor(data[0], 0, data), { updateUrl: false })
       } else if (data.length === 0) {
         tracksSectionEl.style.display = 'none'
       }
     }
 
-    async function selectCompilation(comp, color = '#22c55e') {
+    async function selectCompilation(comp, color = '#22c55e', { updateUrl = false } = {}) {
       stopCurrentAudio()
       selectedComp = comp
       activeTrackIndex = -1
@@ -371,6 +471,9 @@
       renameCompForm.style.display = 'none'
       nowPlayingInfoEl.textContent = 'Premi "Riproduci compilation" per avviare dal primo brano.'
       tracksSectionEl.style.display = 'block'
+      if (updateUrl) {
+        syncBrowserUrlWithComp(comp.id)
+      }
       applySelectedCompilationTheme(comp, color)
       await loadCompilations()
       await loadTracks(comp.id)
@@ -515,7 +618,7 @@
       if (error) return alert('Errore creazione: ' + error.message)
 
       document.getElementById('comp-name').value = ''
-      await selectCompilation(data)
+      await selectCompilation(data, '#22c55e', { updateUrl: true })
     }
 
     document.getElementById('track-form').onsubmit = async (e) => {
