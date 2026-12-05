@@ -74,7 +74,6 @@
     .track-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     .track-actions { display: flex; gap: 6px; align-items: center; }
     audio { width: 100%; height: 36px; }
-    iframe { width: 100%; border: 0; border-radius: 10px; }
     .muted { color: #94a3b8; font-size: 13px; }
     .warn { color: #fbbf24; font-size: 13px; margin-top: 6px; }
     .ok-msg { color: #4ade80; font-size: 12px; }
@@ -154,8 +153,7 @@
         <input id="track-artist" placeholder="Artista" />
       </div>
       <div class="row">
-        <input id="track-file" type="file" accept="audio/*" />
-        <input id="track-url" placeholder="Oppure link YouTube, Spotify o MP3" />
+        <input id="track-file" type="file" accept="audio/*" required />
         <button type="submit" id="save-track-btn">Aggiungi brano</button>
       </div>
     </form>
@@ -289,33 +287,6 @@
       updateNfcPanel(comp)
     }
 
-    function getYouTubeId(url) {
-      if (!url) return null
-      const match = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/)
-      return match ? match[1] : null
-    }
-
-    function getSpotifyEmbed(url) {
-      if (!url) return null
-      const match = url.match(/open\.spotify\.com\/(?:intl-[a-z]{2}\/)?(track|album|playlist)\/([A-Za-z0-9]+)/)
-      if (!match) return null
-      return { type: match[1], id: match[2] }
-    }
-
-    function detectService(url, hasFile) {
-      if (hasFile) return 'supabase'
-      if (getYouTubeId(url)) return 'youtube'
-      if (getSpotifyEmbed(url)) return 'spotify'
-      return 'direct'
-    }
-
-    function isDirectAudio(track, src) {
-      if (!src) return false
-      if (track.service === 'supabase' || track.type === 'upload') return true
-      if (getYouTubeId(src) || getSpotifyEmbed(src)) return false
-      return true
-    }
-
     function stopCurrentAudio() {
       if (currentAudioEl) {
         currentAudioEl.pause()
@@ -324,32 +295,13 @@
       }
     }
 
-    function renderMediaElement(track, { autoplay = false, onEnded = null } = {}) {
-      const src = track.public_url || track.stream_url
+    function renderAudioElement(track, { autoplay = false, onEnded = null } = {}) {
+      const src = track.public_url
       if (!src) {
         const span = document.createElement('span')
         span.className = 'muted'
-        span.textContent = 'Nessuna sorgente audio'
+        span.textContent = 'Nessun file audio disponibile'
         return span
-      }
-
-      const ytId = getYouTubeId(src)
-      if (ytId) {
-        const iframe = document.createElement('iframe')
-        iframe.height = '200'
-        iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture'
-        iframe.allowFullscreen = true
-        iframe.src = `https://www.youtube.com/embed/${ytId}${autoplay ? '?autoplay=1&mute=1' : ''}`
-        return iframe
-      }
-
-      const spotify = getSpotifyEmbed(src)
-      if (spotify) {
-        const iframe = document.createElement('iframe')
-        iframe.height = spotify.type === 'track' ? '152' : '352'
-        iframe.allow = 'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture'
-        iframe.src = `https://open.spotify.com/embed/${spotify.type}/${spotify.id}?utm_source=generator`
-        return iframe
       }
 
       const audio = document.createElement('audio')
@@ -393,26 +345,18 @@
       activeTrackIndex = index
 
       const track = currentTracks[index]
-      const src = track.public_url || track.stream_url
-      const ytId = getYouTubeId(src)
-
       nowPlayingInfoEl.innerHTML = `In riproduzione (<strong>${index + 1}/${currentTracks.length}</strong>): <strong>${track.title}</strong>${track.artist ? ' — ' + track.artist : ''}`
-      if (autoplay && ytId) {
-        autoplayNoticeEl.textContent = 'Nota: YouTube avvia l\'autoplay mutato o richiede un click nel player per l\'audio.'
-      }
-
       playlistStageEl.innerHTML = ''
 
       const handleEnded = () => {
-        const shouldAdvance = autoplayToggle.checked && isDirectAudio(track, src)
-        if (shouldAdvance && activeTrackIndex + 1 < currentTracks.length) {
+        if (autoplayToggle.checked && activeTrackIndex + 1 < currentTracks.length) {
           playTrackAt(activeTrackIndex + 1, { autoplay: true })
         } else if (activeTrackIndex + 1 >= currentTracks.length) {
           nowPlayingInfoEl.textContent = 'Compilation completata.'
         }
       }
 
-      playlistStageEl.appendChild(renderMediaElement(track, { autoplay, onEnded: handleEnded }))
+      playlistStageEl.appendChild(renderAudioElement(track, { autoplay, onEnded: handleEnded }))
       updateNavButtons()
       highlightActiveTrack()
     }
@@ -543,179 +487,7 @@
       tracksListEl.innerHTML = data.length === 0 ? '<p class="muted">Nessun brano in questa compilation.</p>' : ''
 
       data.forEach((track, index) => {
-        const src = track.public_url || track.stream_url
-        const serviceLabel = track.service || detectService(src, Boolean(track.storage_path))
         const div = document.createElement('div')
         div.className = 'track' + (index === activeTrackIndex ? ' playing' : '')
 
-        const top = document.createElement('div')
-        top.className = 'track-top'
-
-        const info = document.createElement('div')
-        info.innerHTML = `
-          <span class="muted">${index + 1}.</span>
-          <strong>${track.title}</strong>
-          <span class="muted">${track.artist ? ' — ' + track.artist : ''}</span>
-          <span class="badge">${serviceLabel}</span>
-        `
-
-        const actions = document.createElement('div')
-        actions.className = 'track-actions'
-
-        const playBtn = document.createElement('button')
-        playBtn.type = 'button'
-        playBtn.className = 'secondary'
-        playBtn.textContent = '▶ Play da qui'
-        playBtn.onclick = () => playTrackAt(index, { autoplay: true })
-
-        const delBtn = document.createElement('button')
-        delBtn.type = 'button'
-        delBtn.className = 'danger'
-        delBtn.textContent = 'Elimina'
-        delBtn.onclick = () => deleteTrack(track)
-
-        actions.appendChild(playBtn)
-        actions.appendChild(delBtn)
-        top.appendChild(info)
-        top.appendChild(actions)
-
-        div.appendChild(top)
-        div.appendChild(renderMediaElement(track, { autoplay: false }))
-        tracksListEl.appendChild(div)
-      })
-    }
-
-    document.getElementById('play-all-btn').onclick = () => {
-      if (currentTracks.length > 0) {
-        const startIndex = activeTrackIndex >= 0 ? activeTrackIndex : 0
-        playTrackAt(startIndex, { autoplay: true })
-      }
-    }
-
-    prevBtn.onclick = () => {
-      if (activeTrackIndex > 0) {
-        playTrackAt(activeTrackIndex - 1, { autoplay: true })
-      }
-    }
-
-    nextBtn.onclick = () => {
-      if (activeTrackIndex < currentTracks.length - 1) {
-        playTrackAt(activeTrackIndex + 1, { autoplay: true })
-      }
-    }
-
-    document.getElementById('comp-form').onsubmit = async (e) => {
-      e.preventDefault()
-      const name = document.getElementById('comp-name').value.trim()
-      const emoji = document.getElementById('comp-emoji').value.trim() || '🎵'
-
-      const { data, error } = await supabase
-        .from('compilations')
-        .insert([{ id: crypto.randomUUID(), name, emoji }])
-        .select()
-        .single()
-
-      if (error) return alert('Errore creazione: ' + error.message)
-
-      document.getElementById('comp-name').value = ''
-      await selectCompilation(data, '#22c55e', { updateUrl: true })
-    }
-
-    document.getElementById('track-form').onsubmit = async (e) => {
-      e.preventDefault()
-      if (!selectedComp) return
-
-      const btn = document.getElementById('save-track-btn')
-      const title = document.getElementById('track-title').value.trim()
-      const artist = document.getElementById('track-artist').value.trim()
-      const fileInput = document.getElementById('track-file')
-      const externalUrl = document.getElementById('track-url').value.trim()
-      const file = fileInput.files[0]
-
-      if (!file && !externalUrl) {
-        return alert('Seleziona un file audio oppure inserisci un link.')
-      }
-
-      btn.disabled = true
-      statusEl.textContent = 'Salvataggio in corso...'
-
-      let storagePath = ''
-      let publicUrl = ''
-      let streamUrl = externalUrl
-      let type = file ? 'upload' : 'stream'
-      let service = detectService(externalUrl, Boolean(file))
-
-      if (file) {
-        const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_')
-        storagePath = `${selectedComp.id}/${Date.now()}-${cleanName}`
-
-        const { error: uploadError } = await supabase.storage
-          .from('audio')
-          .upload(storagePath, file)
-
-        if (uploadError) {
-          btn.disabled = false
-          statusEl.textContent = ''
-          return alert('Errore upload audio: ' + uploadError.message)
-        }
-
-        const { data: urlData } = supabase.storage
-          .from('audio')
-          .getPublicUrl(storagePath)
-
-        publicUrl = urlData.publicUrl
-      }
-
-      const { error: insertError } = await supabase.from('tracks').insert([{
-        id: crypto.randomUUID(),
-        comp_id: selectedComp.id,
-        title,
-        artist,
-        type,
-        service,
-        stream_url: streamUrl,
-        storage_path: storagePath,
-        public_url: publicUrl,
-        position: currentTracks.length
-      }])
-
-      btn.disabled = false
-      statusEl.textContent = ''
-
-      if (insertError) return alert('Errore salvataggio brano: ' + insertError.message)
-
-      e.target.reset()
-      await loadTracks(selectedComp.id)
-    }
-
-    async function deleteTrack(track) {
-      if (track.storage_path) {
-        await supabase.storage.from('audio').remove([track.storage_path])
-      }
-      const { error } = await supabase.from('tracks').delete().eq('id', track.id)
-      if (error) return alert('Errore eliminazione: ' + error.message)
-      stopCurrentAudio()
-      activeTrackIndex = -1
-      playlistStageEl.innerHTML = ''
-      nowPlayingInfoEl.textContent = 'Premi "Riproduci compilation" per avviare dal primo brano.'
-      await loadTracks(selectedComp.id)
-    }
-
-    document.getElementById('delete-comp-btn').onclick = async () => {
-      if (!selectedComp) return
-      stopCurrentAudio()
-      const paths = currentTracks.map((t) => t.storage_path).filter(Boolean)
-      if (paths.length > 0) {
-        await supabase.storage.from('audio').remove(paths)
-      }
-      const { error } = await supabase.from('compilations').delete().eq('id', selectedComp.id)
-      if (error) return alert('Errore eliminazione compilation: ' + error.message)
-      selectedComp = null
-      activeTrackIndex = -1
-      await loadCompilations()
-    }
-
-    loadCompilations()
-  </script>
-</body>
-</html>
+        const top = document.createElement('div
