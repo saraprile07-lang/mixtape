@@ -19,8 +19,40 @@
     button.secondary:hover:not(:disabled) { background: #373e4d; }
     button.danger { background: #ef4444; color: #fff; padding: 6px 10px; font-size: 12px; }
     .comp-list { display: flex; gap: 8px; flex-wrap: wrap; }
-    .comp-btn { background: #222631; color: #f1f5f9; border: 1px solid #333a48; }
-    .comp-btn.active { background: #22c55e; color: #052e16; border-color: #22c55e; }
+    .comp-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #222631;
+      color: #f1f5f9;
+      border: 1px solid var(--comp-color, #333a48);
+      border-left: 5px solid var(--comp-color, #22c55e);
+    }
+    .comp-btn:hover:not(:disabled) {
+      background: #2a303e;
+    }
+    .comp-btn.active {
+      background: var(--comp-color, #22c55e);
+      color: #090d16;
+      border-color: var(--comp-color, #22c55e);
+    }
+    .comp-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--comp-color, #22c55e);
+      flex-shrink: 0;
+    }
+    .comp-btn.active .comp-dot {
+      background: #090d16;
+    }
+    .rename-box {
+      background: #12151b;
+      border: 1px solid #2a2f3a;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 14px;
+    }
     .playlist-box { background: #12151b; border: 1px solid #2a2f3a; border-radius: 10px; padding: 14px; margin-bottom: 16px; }
     .playlist-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
     .track { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-bottom: 1px solid #2a2f3a; border-radius: 8px; }
@@ -53,8 +85,21 @@
   <div id="tracks-section" class="card" style="display: none;">
     <div class="track-top" style="margin-bottom: 12px;">
       <h2 id="current-comp-title" style="margin: 0;"></h2>
-      <button id="delete-comp-btn" class="danger" type="button">Elimina compilation</button>
+      <div class="track-actions">
+        <button id="edit-comp-btn" class="secondary" type="button">✏️ Modifica nome</button>
+        <button id="delete-comp-btn" class="danger" type="button">Elimina compilation</button>
+      </div>
     </div>
+
+    <!-- Modulo modifica nome compilation -->
+    <form id="rename-comp-form" class="rename-box" style="display: none;">
+      <div class="row" style="margin-bottom: 8px;">
+        <input id="rename-comp-emoji" style="max-width: 64px; text-align: center;" required />
+        <input id="rename-comp-name" placeholder="Nuovo nome compilation" required />
+        <button type="submit" id="save-rename-btn">Salva nome</button>
+        <button type="button" id="cancel-rename-btn" class="secondary">Annulla</button>
+      </div>
+    </form>
 
     <!-- Player playlist in successione -->
     <div id="playlist-box" class="playlist-box" style="display: none;">
@@ -95,6 +140,19 @@
     const supabaseKey = 'sb_publishable_tfje6sqTSrLs_M5_SOaw-w_hxcxR8Ds'
     const supabase = createClient(supabaseUrl, supabaseKey)
 
+    const COLOR_PALETTE = [
+      '#22c55e', // verde smeraldo
+      '#38bdf8', // azzurro cielo
+      '#f59e0b', // ambra
+      '#f472b6', // rosa
+      '#a78bfa', // viola
+      '#fb7185', // corallo
+      '#2dd4bf', // turchese
+      '#facc15', // giallo
+      '#60a5fa', // blu
+      '#c084fc'  // lilla
+    ]
+
     let selectedComp = null
     let currentTracks = []
     let activeTrackIndex = -1
@@ -112,6 +170,34 @@
     const prevBtn = document.getElementById('prev-track-btn')
     const nextBtn = document.getElementById('next-track-btn')
     const autoplayToggle = document.getElementById('autoplay-toggle')
+
+    const editCompBtn = document.getElementById('edit-comp-btn')
+    const renameCompForm = document.getElementById('rename-comp-form')
+    const renameCompEmojiInput = document.getElementById('rename-comp-emoji')
+    const renameCompNameInput = document.getElementById('rename-comp-name')
+    const cancelRenameBtn = document.getElementById('cancel-rename-btn')
+
+    function getCompilationColor(comp, index = 0, allComps = []) {
+      const seed = String(comp?.id ?? index)
+      let hash = 0
+      for (let i = 0; i < seed.length; i++) {
+        hash = (hash * 31 + seed.charCodeAt(i)) >>> 0
+      }
+
+      if (index < COLOR_PALETTE.length) {
+        const baseColor = COLOR_PALETTE[index]
+        const usedEarlier = allComps.slice(0, index).some((other, idx) => getCompilationColor(other, idx, allComps) === baseColor)
+        if (!usedEarlier) return baseColor
+      }
+
+      const hue = hash % 360
+      return `hsl(${hue}, 78%, 58%)`
+    }
+
+    function applySelectedCompilationTheme(comp, color) {
+      tracksSectionEl.style.borderColor = color
+      currentCompTitleEl.innerHTML = `<span class="comp-dot" style="display:inline-block;width:12px;height:12px;background:${color};margin-right:8px;vertical-align:middle;"></span>${comp.emoji || '🎵'} ${comp.name}`
+    }
 
     function getYouTubeId(url) {
       if (!url) return null
@@ -253,33 +339,87 @@
       }
 
       compListEl.innerHTML = ''
-      data.forEach((comp) => {
+      data.forEach((comp, index) => {
+        const color = getCompilationColor(comp, index, data)
         const btn = document.createElement('button')
         btn.type = 'button'
         btn.className = 'comp-btn' + (selectedComp?.id === comp.id ? ' active' : '')
-        btn.textContent = `${comp.emoji || '🎵'} ${comp.name}`
-        btn.onclick = () => selectCompilation(comp)
+        btn.style.setProperty('--comp-color', color)
+        btn.innerHTML = `<span class="comp-dot"></span><span>${comp.emoji || '🎵'} ${comp.name}</span>`
+        btn.onclick = () => selectCompilation(comp, color)
         compListEl.appendChild(btn)
+
+        if (selectedComp?.id === comp.id) {
+          selectedComp = comp
+          applySelectedCompilationTheme(comp, color)
+        }
       })
 
       if (!selectedComp && data.length > 0) {
-        selectCompilation(data[0])
+        selectCompilation(data[0], getCompilationColor(data[0], 0, data))
       } else if (data.length === 0) {
         tracksSectionEl.style.display = 'none'
       }
     }
 
-    async function selectCompilation(comp) {
+    async function selectCompilation(comp, color = '#22c55e') {
       stopCurrentAudio()
       selectedComp = comp
       activeTrackIndex = -1
       playlistStageEl.innerHTML = ''
       autoplayNoticeEl.textContent = ''
+      renameCompForm.style.display = 'none'
       nowPlayingInfoEl.textContent = 'Premi "Riproduci compilation" per avviare dal primo brano.'
       tracksSectionEl.style.display = 'block'
-      currentCompTitleEl.textContent = `${comp.emoji || '🎵'} ${comp.name}`
-      loadCompilations()
+      applySelectedCompilationTheme(comp, color)
+      await loadCompilations()
       await loadTracks(comp.id)
+    }
+
+    editCompBtn.onclick = () => {
+      if (!selectedComp) return
+      const isOpen = renameCompForm.style.display === 'block'
+      if (isOpen) {
+        renameCompForm.style.display = 'none'
+        return
+      }
+      renameCompEmojiInput.value = selectedComp.emoji || '🎵'
+      renameCompNameInput.value = selectedComp.name || ''
+      renameCompForm.style.display = 'block'
+      renameCompNameInput.focus()
+    }
+
+    cancelRenameBtn.onclick = () => {
+      renameCompForm.style.display = 'none'
+    }
+
+    renameCompForm.onsubmit = async (e) => {
+      e.preventDefault()
+      if (!selectedComp) return
+
+      const newName = renameCompNameInput.value.trim()
+      const newEmoji = renameCompEmojiInput.value.trim() || '🎵'
+      if (!newName) return alert('Inserisci un nome per la compilation.')
+
+      const saveBtn = document.getElementById('save-rename-btn')
+      saveBtn.disabled = true
+
+      const { data, error } = await supabase
+        .from('compilations')
+        .update({ name: newName, emoji: newEmoji })
+        .eq('id', selectedComp.id)
+        .select()
+        .single()
+
+      saveBtn.disabled = false
+
+      if (error) {
+        return alert('Errore modifica nome: ' + error.message)
+      }
+
+      selectedComp = data
+      renameCompForm.style.display = 'none'
+      await loadCompilations()
     }
 
     async function loadTracks(compId) {
