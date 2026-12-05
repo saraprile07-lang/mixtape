@@ -31,6 +31,7 @@
     audio { width: 100%; height: 36px; }
     iframe { width: 100%; border: 0; border-radius: 10px; }
     .muted { color: #94a3b8; font-size: 13px; }
+    .warn { color: #fbbf24; font-size: 13px; margin-top: 6px; }
     .badge { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #222631; color: #cbd5e1; margin-left: 6px; }
   </style>
 </head>
@@ -66,8 +67,9 @@
           Avanza audio automaticamente
         </label>
       </div>
-      <div id="now-playing-info" class="muted" style="margin-bottom: 8px;">Seleziona un brano o avvia la compilation.</div>
+      <div id="now-playing-info" class="muted" style="margin-bottom: 8px;">Premi "Riproduci compilation" per avviare dal primo brano.</div>
       <div id="playlist-stage"></div>
+      <div id="autoplay-notice" class="warn"></div>
     </div>
 
     <form id="track-form">
@@ -96,6 +98,7 @@
     let selectedComp = null
     let currentTracks = []
     let activeTrackIndex = -1
+    let currentAudioEl = null
 
     const compListEl = document.getElementById('comp-list')
     const tracksSectionEl = document.getElementById('tracks-section')
@@ -105,6 +108,7 @@
     const playlistBoxEl = document.getElementById('playlist-box')
     const playlistStageEl = document.getElementById('playlist-stage')
     const nowPlayingInfoEl = document.getElementById('now-playing-info')
+    const autoplayNoticeEl = document.getElementById('autoplay-notice')
     const prevBtn = document.getElementById('prev-track-btn')
     const nextBtn = document.getElementById('next-track-btn')
     const autoplayToggle = document.getElementById('autoplay-toggle')
@@ -136,6 +140,14 @@
       return true
     }
 
+    function stopCurrentAudio() {
+      if (currentAudioEl) {
+        currentAudioEl.pause()
+        currentAudioEl.currentTime = 0
+        currentAudioEl = null
+      }
+    }
+
     function renderMediaElement(track, { autoplay = false, onEnded = null } = {}) {
       const src = track.public_url || track.stream_url
       if (!src) {
@@ -151,8 +163,7 @@
         iframe.height = '200'
         iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture'
         iframe.allowFullscreen = true
-        iframe.loading = 'lazy'
-        iframe.src = `https://www.youtube.com/embed/${ytId}${autoplay ? '?autoplay=1' : ''}`
+        iframe.src = `https://www.youtube.com/embed/${ytId}${autoplay ? '?autoplay=1&mute=1' : ''}`
         return iframe
       }
 
@@ -161,21 +172,29 @@
         const iframe = document.createElement('iframe')
         iframe.height = spotify.type === 'track' ? '152' : '352'
         iframe.allow = 'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture'
-        iframe.loading = 'lazy'
         iframe.src = `https://open.spotify.com/embed/${spotify.type}/${spotify.id}?utm_source=generator`
         return iframe
       }
 
       const audio = document.createElement('audio')
       audio.controls = true
+      audio.preload = 'auto'
       audio.src = src
-      if (autoplay) {
-        audio.autoplay = true
-        audio.play().catch(() => {})
-      }
+
       if (typeof onEnded === 'function') {
         audio.addEventListener('ended', onEnded)
       }
+
+      if (autoplay) {
+        currentAudioEl = audio
+        const playPromise = audio.play()
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            autoplayNoticeEl.textContent = 'Il browser ha bloccato l\'avvio automatico: premi Play sul lettore qui sopra.'
+          })
+        }
+      }
+
       return audio
     }
 
@@ -193,11 +212,19 @@
 
     function playTrackAt(index, { autoplay = true } = {}) {
       if (index < 0 || index >= currentTracks.length) return
+      stopCurrentAudio()
+      autoplayNoticeEl.textContent = ''
       activeTrackIndex = index
+
       const track = currentTracks[index]
       const src = track.public_url || track.stream_url
+      const ytId = getYouTubeId(src)
 
       nowPlayingInfoEl.innerHTML = `In riproduzione (<strong>${index + 1}/${currentTracks.length}</strong>): <strong>${track.title}</strong>${track.artist ? ' — ' + track.artist : ''}`
+      if (autoplay && ytId) {
+        autoplayNoticeEl.textContent = 'Nota: YouTube avvia l\'autoplay mutato o richiede un click nel player per l\'audio.'
+      }
+
       playlistStageEl.innerHTML = ''
 
       const handleEnded = () => {
@@ -243,10 +270,12 @@
     }
 
     async function selectCompilation(comp) {
+      stopCurrentAudio()
       selectedComp = comp
       activeTrackIndex = -1
       playlistStageEl.innerHTML = ''
-      nowPlayingInfoEl.textContent = 'Seleziona un brano o avvia la compilation.'
+      autoplayNoticeEl.textContent = ''
+      nowPlayingInfoEl.textContent = 'Premi "Riproduci compilation" per avviare dal primo brano.'
       tracksSectionEl.style.display = 'block'
       currentCompTitleEl.textContent = `${comp.emoji || '🎵'} ${comp.name}`
       loadCompilations()
@@ -293,7 +322,7 @@
         const playBtn = document.createElement('button')
         playBtn.type = 'button'
         playBtn.className = 'secondary'
-        playBtn.textContent = '▶ Play in coda'
+        playBtn.textContent = '▶ Play da qui'
         playBtn.onclick = () => playTrackAt(index, { autoplay: true })
 
         const delBtn = document.createElement('button')
@@ -315,7 +344,8 @@
 
     document.getElementById('play-all-btn').onclick = () => {
       if (currentTracks.length > 0) {
-        playTrackAt(0, { autoplay: true })
+        const startIndex = activeTrackIndex >= 0 ? activeTrackIndex : 0
+        playTrackAt(startIndex, { autoplay: true })
       }
     }
 
@@ -421,14 +451,16 @@
       }
       const { error } = await supabase.from('tracks').delete().eq('id', track.id)
       if (error) return alert('Errore eliminazione: ' + error.message)
+      stopCurrentAudio()
       activeTrackIndex = -1
       playlistStageEl.innerHTML = ''
-      nowPlayingInfoEl.textContent = 'Seleziona un brano o avvia la compilation.'
+      nowPlayingInfoEl.textContent = 'Premi "Riproduci compilation" per avviare dal primo brano.'
       await loadTracks(selectedComp.id)
     }
 
     document.getElementById('delete-comp-btn').onclick = async () => {
       if (!selectedComp) return
+      stopCurrentAudio()
       const paths = currentTracks.map((t) => t.storage_path).filter(Boolean)
       if (paths.length > 0) {
         await supabase.storage.from('audio').remove(paths)
