@@ -7,23 +7,31 @@
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { max-width: 820px; margin: 32px auto; padding: 0 16px; background: #0f1115; color: #f1f5f9; }
-    h1, h2 { margin-top: 0; }
+    h1, h2, h3 { margin-top: 0; }
     .card { background: #181b22; border: 1px solid #2a2f3a; border-radius: 12px; padding: 16px; margin-bottom: 20px; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
     input, select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #333a48; background: #0f1115; color: #f1f5f9; font-size: 14px; }
     input { flex: 1; min-width: 140px; }
     button { background: #22c55e; color: #052e16; font-weight: 600; border: none; cursor: pointer; }
-    button:hover { background: #16a34a; }
+    button:hover:not(:disabled) { background: #16a34a; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.secondary { background: #2a2f3a; color: #f1f5f9; }
+    button.secondary:hover:not(:disabled) { background: #373e4d; }
     button.danger { background: #ef4444; color: #fff; padding: 6px 10px; font-size: 12px; }
     .comp-list { display: flex; gap: 8px; flex-wrap: wrap; }
     .comp-btn { background: #222631; color: #f1f5f9; border: 1px solid #333a48; }
     .comp-btn.active { background: #22c55e; color: #052e16; border-color: #22c55e; }
-    .track { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-bottom: 1px solid #2a2f3a; }
+    .playlist-box { background: #12151b; border: 1px solid #2a2f3a; border-radius: 10px; padding: 14px; margin-bottom: 16px; }
+    .playlist-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    .track { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-bottom: 1px solid #2a2f3a; border-radius: 8px; }
     .track:last-child { border-bottom: none; }
-    .track-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .track.playing { background: rgba(34, 197, 94, 0.08); border: 1px solid rgba(34, 197, 94, 0.35); }
+    .track-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .track-actions { display: flex; gap: 6px; align-items: center; }
     audio { width: 100%; height: 36px; }
     iframe { width: 100%; border: 0; border-radius: 10px; }
     .muted { color: #94a3b8; font-size: 13px; }
+    .badge { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #222631; color: #cbd5e1; margin-left: 6px; }
   </style>
 </head>
 <body>
@@ -40,11 +48,26 @@
     <div id="comp-list" class="comp-list"></div>
   </div>
 
-  <!-- Gestione brani della compilation selezionata -->
+  <!-- Gestione brani e riproduzione playlist -->
   <div id="tracks-section" class="card" style="display: none;">
     <div class="track-top" style="margin-bottom: 12px;">
       <h2 id="current-comp-title" style="margin: 0;"></h2>
       <button id="delete-comp-btn" class="danger" type="button">Elimina compilation</button>
+    </div>
+
+    <!-- Player playlist in successione -->
+    <div id="playlist-box" class="playlist-box" style="display: none;">
+      <div class="playlist-controls">
+        <button id="play-all-btn" type="button">▶ Riproduci compilation</button>
+        <button id="prev-track-btn" class="secondary" type="button">⏮ Precedente</button>
+        <button id="next-track-btn" class="secondary" type="button">⏭ Successivo</button>
+        <label class="muted" style="display: inline-flex; align-items: center; gap: 6px; margin-left: auto; cursor: pointer;">
+          <input id="autoplay-toggle" type="checkbox" checked style="flex: 0; min-width: auto;" />
+          Avanza audio automaticamente
+        </label>
+      </div>
+      <div id="now-playing-info" class="muted" style="margin-bottom: 8px;">Seleziona un brano o avvia la compilation.</div>
+      <div id="playlist-stage"></div>
     </div>
 
     <form id="track-form">
@@ -72,19 +95,28 @@
 
     let selectedComp = null
     let currentTracks = []
+    let activeTrackIndex = -1
 
     const compListEl = document.getElementById('comp-list')
     const tracksSectionEl = document.getElementById('tracks-section')
     const currentCompTitleEl = document.getElementById('current-comp-title')
     const tracksListEl = document.getElementById('tracks-list')
     const statusEl = document.getElementById('status')
+    const playlistBoxEl = document.getElementById('playlist-box')
+    const playlistStageEl = document.getElementById('playlist-stage')
+    const nowPlayingInfoEl = document.getElementById('now-playing-info')
+    const prevBtn = document.getElementById('prev-track-btn')
+    const nextBtn = document.getElementById('next-track-btn')
+    const autoplayToggle = document.getElementById('autoplay-toggle')
 
     function getYouTubeId(url) {
+      if (!url) return null
       const match = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/)
       return match ? match[1] : null
     }
 
     function getSpotifyEmbed(url) {
+      if (!url) return null
       const match = url.match(/open\.spotify\.com\/(?:intl-[a-z]{2}\/)?(track|album|playlist)\/([A-Za-z0-9]+)/)
       if (!match) return null
       return { type: match[1], id: match[2] }
@@ -97,21 +129,89 @@
       return 'direct'
     }
 
-    function renderMediaPlayer(src) {
-      if (!src) return '<span class="muted">Nessuna sorgente audio</span>'
+    function isDirectAudio(track, src) {
+      if (!src) return false
+      if (track.service === 'supabase' || track.type === 'upload') return true
+      if (getYouTubeId(src) || getSpotifyEmbed(src)) return false
+      return true
+    }
+
+    function renderMediaElement(track, { autoplay = false, onEnded = null } = {}) {
+      const src = track.public_url || track.stream_url
+      if (!src) {
+        const span = document.createElement('span')
+        span.className = 'muted'
+        span.textContent = 'Nessuna sorgente audio'
+        return span
+      }
 
       const ytId = getYouTubeId(src)
       if (ytId) {
-        return `<iframe height="200" src="https://www.youtube.com/embed/${ytId}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>`
+        const iframe = document.createElement('iframe')
+        iframe.height = '200'
+        iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture'
+        iframe.allowFullscreen = true
+        iframe.loading = 'lazy'
+        iframe.src = `https://www.youtube.com/embed/${ytId}${autoplay ? '?autoplay=1' : ''}`
+        return iframe
       }
 
       const spotify = getSpotifyEmbed(src)
       if (spotify) {
-        const height = spotify.type === 'track' ? 152 : 352
-        return `<iframe height="${height}" src="https://open.spotify.com/embed/${spotify.type}/${spotify.id}?utm_source=generator" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe>`
+        const iframe = document.createElement('iframe')
+        iframe.height = spotify.type === 'track' ? '152' : '352'
+        iframe.allow = 'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture'
+        iframe.loading = 'lazy'
+        iframe.src = `https://open.spotify.com/embed/${spotify.type}/${spotify.id}?utm_source=generator`
+        return iframe
       }
 
-      return `<audio controls src="${src}"></audio>`
+      const audio = document.createElement('audio')
+      audio.controls = true
+      audio.src = src
+      if (autoplay) {
+        audio.autoplay = true
+        audio.play().catch(() => {})
+      }
+      if (typeof onEnded === 'function') {
+        audio.addEventListener('ended', onEnded)
+      }
+      return audio
+    }
+
+    function updateNavButtons() {
+      prevBtn.disabled = activeTrackIndex <= 0
+      nextBtn.disabled = activeTrackIndex < 0 || activeTrackIndex >= currentTracks.length - 1
+    }
+
+    function highlightActiveTrack() {
+      const rows = tracksListEl.querySelectorAll('.track')
+      rows.forEach((row, idx) => {
+        row.classList.toggle('playing', idx === activeTrackIndex)
+      })
+    }
+
+    function playTrackAt(index, { autoplay = true } = {}) {
+      if (index < 0 || index >= currentTracks.length) return
+      activeTrackIndex = index
+      const track = currentTracks[index]
+      const src = track.public_url || track.stream_url
+
+      nowPlayingInfoEl.innerHTML = `In riproduzione (<strong>${index + 1}/${currentTracks.length}</strong>): <strong>${track.title}</strong>${track.artist ? ' — ' + track.artist : ''}`
+      playlistStageEl.innerHTML = ''
+
+      const handleEnded = () => {
+        const shouldAdvance = autoplayToggle.checked && isDirectAudio(track, src)
+        if (shouldAdvance && activeTrackIndex + 1 < currentTracks.length) {
+          playTrackAt(activeTrackIndex + 1, { autoplay: true })
+        } else if (activeTrackIndex + 1 >= currentTracks.length) {
+          nowPlayingInfoEl.textContent = 'Compilation completata.'
+        }
+      }
+
+      playlistStageEl.appendChild(renderMediaElement(track, { autoplay, onEnded: handleEnded }))
+      updateNavButtons()
+      highlightActiveTrack()
     }
 
     async function loadCompilations() {
@@ -144,6 +244,9 @@
 
     async function selectCompilation(comp) {
       selectedComp = comp
+      activeTrackIndex = -1
+      playlistStageEl.innerHTML = ''
+      nowPlayingInfoEl.textContent = 'Seleziona un brano o avvia la compilation.'
       tracksSectionEl.style.display = 'block'
       currentCompTitleEl.textContent = `${comp.emoji || '🎵'} ${comp.name}`
       loadCompilations()
@@ -163,25 +266,69 @@
       }
 
       currentTracks = data
+      playlistBoxEl.style.display = data.length > 0 ? 'block' : 'none'
+      updateNavButtons()
       tracksListEl.innerHTML = data.length === 0 ? '<p class="muted">Nessun brano in questa compilation.</p>' : ''
 
-      data.forEach((track) => {
-        const audioSrc = track.public_url || track.stream_url
+      data.forEach((track, index) => {
+        const src = track.public_url || track.stream_url
+        const serviceLabel = track.service || detectService(src, Boolean(track.storage_path))
         const div = document.createElement('div')
-        div.className = 'track'
-        div.innerHTML = `
-          <div class="track-top">
-            <div>
-              <strong>${track.title}</strong>
-              <span class="muted">${track.artist ? ' — ' + track.artist : ''}</span>
-            </div>
-            <button class="danger" type="button">Elimina</button>
-          </div>
-          ${renderMediaPlayer(audioSrc)}
+        div.className = 'track' + (index === activeTrackIndex ? ' playing' : '')
+
+        const top = document.createElement('div')
+        top.className = 'track-top'
+
+        const info = document.createElement('div')
+        info.innerHTML = `
+          <span class="muted">${index + 1}.</span>
+          <strong>${track.title}</strong>
+          <span class="muted">${track.artist ? ' — ' + track.artist : ''}</span>
+          <span class="badge">${serviceLabel}</span>
         `
-        div.querySelector('button').onclick = () => deleteTrack(track)
+
+        const actions = document.createElement('div')
+        actions.className = 'track-actions'
+
+        const playBtn = document.createElement('button')
+        playBtn.type = 'button'
+        playBtn.className = 'secondary'
+        playBtn.textContent = '▶ Play in coda'
+        playBtn.onclick = () => playTrackAt(index, { autoplay: true })
+
+        const delBtn = document.createElement('button')
+        delBtn.type = 'button'
+        delBtn.className = 'danger'
+        delBtn.textContent = 'Elimina'
+        delBtn.onclick = () => deleteTrack(track)
+
+        actions.appendChild(playBtn)
+        actions.appendChild(delBtn)
+        top.appendChild(info)
+        top.appendChild(actions)
+
+        div.appendChild(top)
+        div.appendChild(renderMediaElement(track, { autoplay: false }))
         tracksListEl.appendChild(div)
       })
+    }
+
+    document.getElementById('play-all-btn').onclick = () => {
+      if (currentTracks.length > 0) {
+        playTrackAt(0, { autoplay: true })
+      }
+    }
+
+    prevBtn.onclick = () => {
+      if (activeTrackIndex > 0) {
+        playTrackAt(activeTrackIndex - 1, { autoplay: true })
+      }
+    }
+
+    nextBtn.onclick = () => {
+      if (activeTrackIndex < currentTracks.length - 1) {
+        playTrackAt(activeTrackIndex + 1, { autoplay: true })
+      }
     }
 
     document.getElementById('comp-form').onsubmit = async (e) => {
@@ -274,6 +421,9 @@
       }
       const { error } = await supabase.from('tracks').delete().eq('id', track.id)
       if (error) return alert('Errore eliminazione: ' + error.message)
+      activeTrackIndex = -1
+      playlistStageEl.innerHTML = ''
+      nowPlayingInfoEl.textContent = 'Seleziona un brano o avvia la compilation.'
       await loadTracks(selectedComp.id)
     }
 
@@ -286,6 +436,7 @@
       const { error } = await supabase.from('compilations').delete().eq('id', selectedComp.id)
       if (error) return alert('Errore eliminazione compilation: ' + error.message)
       selectedComp = null
+      activeTrackIndex = -1
       await loadCompilations()
     }
 
